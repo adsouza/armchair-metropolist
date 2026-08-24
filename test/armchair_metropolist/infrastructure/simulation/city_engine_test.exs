@@ -268,6 +268,73 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngineTest do
     end
   end
 
+  describe "pausing" do
+    test "a paused city drops the pulse and advances again once resumed", %{city_id: city_id} do
+      StubSnapshotRepository.set_initial({:ok, {0, legacy_city(40, 30)}})
+      start_supervised!({CityEngine, city_id: city_id})
+      subscribe_simulation(city_id)
+
+      # The pulses either side of the paused one are the whole point of this shape. A
+      # test that only paused and asserted a frozen tick cannot tell "the pause clause
+      # fired" from "no pulse ever arrived" - both leave city_map.tick alone. Ticking
+      # before and after pins the pulse as one this engine does act on, so the frozen
+      # tick in between is attributable to pause and nothing else.
+      broadcast_tick(1)
+      assert {:ok, %{city_map: %{tick: 1}}} = CityEngine.snapshot(city_id)
+      assert_receive {:city_delta, _}, 1_000
+
+      assert :ok = CityEngine.set_paused(city_id, true)
+
+      broadcast_tick(2)
+      assert {:ok, %{city_map: %{tick: 1}, paused?: true}} = CityEngine.snapshot(city_id)
+      refute_receive {:city_delta, _}, 50
+
+      assert :ok = CityEngine.set_paused(city_id, false)
+
+      broadcast_tick(3)
+      assert {:ok, %{city_map: %{tick: 2}, paused?: false}} = CityEngine.snapshot(city_id)
+    end
+
+    test "pausing and resuming are broadcast on the city's own topic", %{city_id: city_id} do
+      StubSnapshotRepository.set_initial({:ok, {0, legacy_city(40, 30)}})
+      start_supervised!({CityEngine, city_id: city_id})
+      subscribe_simulation(city_id)
+
+      assert :ok = CityEngine.set_paused(city_id, true)
+      assert_receive {:city_paused, true}, 1_000
+
+      assert :ok = CityEngine.set_paused(city_id, false)
+      assert_receive {:city_paused, false}, 1_000
+    end
+
+    test "a fresh engine for a city that was paused hydrates running", %{city_id: city_id} do
+      StubSnapshotRepository.set_initial({:ok, {0, legacy_city(40, 30)}})
+
+      # `echo_saves/0` is what gives this test the power to fail. Without it `load/1`
+      # goes on returning `set_initial`'s pristine city no matter what `terminate/2`
+      # wrote, so a paused flag persisted into the snapshot would never be read back
+      # and this test would pass with exactly the bug it exists to catch still in place.
+      StubSnapshotRepository.echo_saves()
+
+      pid = start_supervised!({CityEngine, city_id: city_id})
+      assert :ok = CityEngine.set_paused(city_id, true)
+
+      ref = Process.monitor(pid)
+      stop_supervised!(CityEngine)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 1_000
+
+      # Pause is a player's intention, not a property of the city, and the question
+      # "were they paused when they quit?" stops mattering once they have gone. This
+      # pins that decision: were pause written into the snapshot, this city would come
+      # back paused and the tick below would not land.
+      start_supervised!({CityEngine, city_id: city_id})
+      assert {:ok, %{paused?: false}} = CityEngine.snapshot(city_id)
+
+      broadcast_tick(1)
+      assert {:ok, %{city_map: %{tick: 1}}} = CityEngine.snapshot(city_id)
+    end
+  end
+
   describe "union negotiations" do
     test "a pending demand freezes ticks until the serialized choice is persisted", %{
       city_id: city_id

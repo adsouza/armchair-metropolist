@@ -32,6 +32,34 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
   `AdvanceCityTick`, no broadcast, no checkpoint, no deficit notification. See the
   clause itself for why this preserves the treasury rather than merely saving work.
 
+  ## Pausing
+
+  `set_paused/2` halts and resumes this city's clock, and `snapshot/1` reports the
+  flag so a reload or a second tab renders the true state rather than assuming
+  running. It is the fifth reason a `{:tick, n}` can be dropped, and the first clause
+  among them, so that a city which is *also* unstarted, stalled or awaiting a union
+  answer still reports the reason the player chose.
+
+  It is the only one of the five held in process state rather than derived from the
+  city, and the only one not recoverable after this process exits. That asymmetry is
+  deliberate. The other four are properties of the city and are recomputed at
+  hydration because a stored copy could drift from the city that determines them.
+  Pause is a player's intention, and the question it answers — "did they mean to stop
+  the clock?" — stops being meaningful once they have gone, so a relaunched city comes
+  back running.
+
+  Nothing is lost by that. Pause freezes the tick, so a paused city takes the same
+  shutdown path as a stalled one: the map `terminate/2` writes is the map the `:DOWN`
+  handler already wrote, and the second write is refused `{:stale, _}` — see `save/2`
+  for why that warning is harmless. Within the linger a reload does come back paused,
+  because this process is still alive to be asked; that is a consequence of process
+  lifetime and not a guarantee.
+
+  Pause stops the clock and nothing else. It does **not** refuse commands, for the
+  same reason the stalled clause does not — see the comment there. Refusing a paused
+  player's clicks is `SimulatorLive`'s job, because that is where "the interface is
+  locked" is a fact about the interface.
+
   ## Broadcasts
 
   On `topic(city_id)`: `{:city_delta, delta}` on every tick; `{:city_metrics,
@@ -48,6 +76,9 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
   there would depend on seeing the resize first.
   `{:city_reset, city_map}` on a successful `reset/1`, followed by `{:city_metrics,
   metrics}`; it carries the map because a reset returns the city to a 4x4 grid.
+  `{:city_paused, paused?}` on every `set_paused/2`, including one that sets the state
+  it already held — the call is a player action, not a change notification, and a
+  viewer that missed the first is better served by a redundant message than by none.
   Rejected commands broadcast nothing. Each city's events land on their own topic —
   a shared one would deliver every visitor's deltas to every other visitor.
 
@@ -211,6 +242,18 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
   def reset(city_id), do: call(city_id, :reset)
 
   @doc """
+  Halt or resume this city's clock.
+
+  Session state, deliberately not persisted: pause is a player's intention rather
+  than a property of the city, so a relaunched city comes back running. See the
+  moduledoc's pausing section.
+  """
+  @spec set_paused(String.t(), boolean()) :: :ok
+  def set_paused(city_id, paused?) when is_boolean(paused?) do
+    call(city_id, {:set_paused, paused?})
+  end
+
+  @doc """
   Register `pid` as a viewer of `city_id`.
 
   The engine monitors it, and stops once every viewer has gone — see the moduledoc
@@ -259,6 +302,7 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
        city_map: nil,
        metrics: nil,
        critical?: false,
+       paused?: false,
        viewers: %{},
        linger: nil
      }, {:continue, :hydrate}}
@@ -320,7 +364,8 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
 
   @impl true
   def handle_call(:snapshot, _from, state) do
-    {:reply, {:ok, %{city_map: state.city_map, metrics: state.metrics}}, state}
+    {:reply, {:ok, %{city_map: state.city_map, metrics: state.metrics, paused?: state.paused?}},
+     state}
   end
 
   def handle_call({:place, x, y, type}, _from, state) do
@@ -488,11 +533,29 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
      }}
   end
 
+  def handle_call({:set_paused, paused?}, _from, state) do
+    broadcast(state.city_id, {:city_paused, paused?})
+
+    {:reply, :ok, %{state | paused?: paused?}}
+  end
+
   def handle_call({:attach, pid}, _from, state) do
     ref = Process.monitor(pid)
 
     {:reply, :ok,
      %{state | viewers: Map.put(state.viewers, ref, pid), linger: cancel_linger(state.linger)}}
+  end
+
+  # Pause is first of the five tick clauses on purpose. A paused city may also be
+  # unstarted, stalled or awaiting a union answer, and when it is, the reason a reader
+  # finds first here should be the one the player was told - they pressed pause, and
+  # the interface says "Paused".
+  #
+  # Unlike its four neighbours this condition is not derived from the city: it is a
+  # flag `set_paused/2` writes, held only in this process. See the moduledoc.
+  @impl true
+  def handle_info({:tick, _clock_pulse}, %{paused?: true} = state) do
+    {:noreply, state}
   end
 
   # A stalled city has reached a fixpoint in health, so advancing it would recompute
@@ -512,7 +575,6 @@ defmodule ArmchairMetropolist.Infrastructure.Simulation.CityEngine do
   # Nothing is persisted for this. `handle_continue(:hydrate, …)` recomputes metrics, so a
   # stalled city loads stalled and stays frozen — the same reasoning that keeps `critical?`
   # derived rather than stored.
-  @impl true
   def handle_info({:tick, _clock_pulse}, %{city_map: %{municipal_bond: nil}} = state) do
     {:noreply, state}
   end
