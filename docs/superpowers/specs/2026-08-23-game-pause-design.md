@@ -140,10 +140,13 @@ bottom margin shrinks a box with both `top: 0` and `bottom: 0`: measured at 1280
 overlay was 704px tall and `elementFromPoint(20, bottom + 5)` returned `MAIN`, leaving a
 16px strip of live, clickable page along the bottom of a locked screen. A `m-0` utility
 would also have won — `:where()` gives that rule specificity 0 — but being a sibling
-removes the dependency on a layout component's spacing rather than countering it. **The
-two pre-existing dialogs have the identical defect** and are filed separately; this
-design does not fix them.
-Pausing over an open dialog therefore covers it and unpausing reveals it untouched —
+removes the dependency on a layout component's spacing rather than countering it. The
+two pre-existing dialogs had the identical defect; they were filed separately and **have
+since been moved out alongside this one**, with `simulator_live_overlay_test.exs`
+sweeping for any `fixed inset-0` element under `<main>` so that a fourth overlay cannot
+quietly reintroduce it.
+
+Pausing over an open dialog covers it and unpausing reveals it untouched —
 no state is mutated and the player returns exactly where they were.
 
 It is tinted more lightly than the existing modals — around `bg-base-content/25`

@@ -594,120 +594,6 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
         </button>
       </:actions>
 
-      <div
-        :if={@confirming_reset?}
-        id="reset-confirmation"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reset-confirmation-title"
-        class="fixed inset-0 z-50 grid place-items-center bg-base-content/40 p-4 backdrop-blur-sm"
-      >
-        <section class="w-full max-w-md rounded-3xl border border-base-300 bg-base-100 p-6 shadow-2xl sm:p-7">
-          <div class="flex items-start gap-4">
-            <div class="grid size-11 shrink-0 place-items-center rounded-2xl bg-error/10 text-error">
-              <.icon name="hero-arrow-path" class="size-6" />
-            </div>
-            <div>
-              <h2 id="reset-confirmation-title" class="text-xl font-semibold tracking-tight">
-                Reset this city?
-              </h2>
-              <p class="mt-2 text-sm leading-relaxed opacity-70">
-                This permanently discards the city and returns you to municipal bond authorization.
-                It cannot be undone.
-              </p>
-            </div>
-          </div>
-
-          <div class="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-            <button
-              id="cancel-reset"
-              type="button"
-              class="btn btn-ghost"
-              phx-click="cancel_reset"
-              autofocus
-            >
-              Keep city
-            </button>
-            <button
-              id="confirm-reset"
-              type="button"
-              class="btn btn-error text-white"
-              phx-click="wipe"
-            >
-              Discard and reset
-            </button>
-          </div>
-        </section>
-      </div>
-
-      <div
-        :if={@metrics.union_demand && @metrics.union_demand.pending}
-        id="union-demand-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="union-demand-title"
-        class="fixed inset-0 z-40 grid place-items-center bg-base-content/45 p-4 backdrop-blur-sm"
-      >
-        <section class="w-full max-w-xl overflow-hidden rounded-3xl border border-warning/50 bg-base-100 shadow-2xl">
-          <div class="border-b border-base-300 bg-warning/10 px-6 py-5 sm:px-7">
-            <div class="flex items-start gap-4">
-              <div class="grid size-12 shrink-0 place-items-center rounded-2xl bg-warning/20 text-warning-content">
-                <.icon name="hero-megaphone" class="size-6" />
-              </div>
-              <div>
-                <p class="text-xs font-bold uppercase tracking-[0.22em] text-warning-content">
-                  Contract ultimatum
-                </p>
-                <h2 id="union-demand-title" class="mt-1 text-2xl font-semibold tracking-tight">
-                  Workers demand higher wages
-                </h2>
-              </div>
-            </div>
-          </div>
-
-          <div class="px-6 py-6 sm:px-7">
-            <p class="leading-relaxed opacity-80">
-              The unions want wages to move from {wage_level_label(
-                @metrics.union_demand.current_wage_percent
-              )} to {wage_level_label(@metrics.union_demand.demanded_wage_percent)}.
-              Accepting makes construction, demolition, upkeep, and import prices {@metrics.union_demand.demanded_wage_percent}% above base. Refusing starts a
-              strike and removes {@metrics.union_demand.strike_percent}% of local labour.
-            </p>
-
-            <div class="mt-5 rounded-2xl border border-base-300 bg-base-200/40 p-4 text-sm">
-              <p class="flex items-center gap-2 font-semibold">
-                <.icon name="hero-pause-circle" class="size-5 text-warning" />
-                The simulation clock is paused until you choose.
-              </p>
-              <p class="mt-1 opacity-65">
-                Bond service, upkeep, health changes, and market purchases are paused too.
-              </p>
-            </div>
-
-            <div class="mt-6 grid gap-3 sm:grid-cols-2">
-              <button
-                id="reject-union-demand"
-                type="button"
-                class="btn btn-outline min-h-12 border-error/60 text-error transition hover:-translate-y-0.5"
-                phx-click="reject_union_demand"
-                disabled={not @commands_enabled?}
-              >
-                Refuse · −{@metrics.union_demand.strike_percent}% labour
-              </button>
-              <button
-                id="accept-union-demand"
-                type="button"
-                class="btn btn-warning min-h-12 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-                phx-click="accept_union_demand"
-                disabled={not @commands_enabled?}
-              >
-                Accept · +{@metrics.union_demand.demanded_wage_percent}% costs
-              </button>
-            </div>
-          </div>
-        </section>
-      </div>
-
       <%!-- The chrome in Layouts.app already shows the wordmark, so rendering it
             again here just duplicated it. Kept as sr-only rather than deleted:
             the page still needs exactly one h1 for screen readers. --%>
@@ -950,19 +836,143 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
       </div>
     </Layouts.app>
 
-    <%!-- Deliberately outside `<Layouts.app>`, not merely after the other dialogs.
+    <%!-- Every full-screen overlay this view raises lives out here, as a sibling of
+      `<Layouts.app>` rather than a child of it. That is load-bearing, not tidiness.
 
-      `Layouts.app` wraps its inner block in a `space-y-4` div, and Tailwind v4 compiles
-      that to `:where(& > :not(:last-child)) { margin-block-end: 1rem }` — a *bottom*
-      margin on every child but the last, where v3 put a top margin on every child but
-      the first. On a `fixed inset-0` box a bottom margin shrinks the height: measured,
-      this overlay came out 704px tall in a 720px viewport and left a 16px strip of live
-      `<main>` uncovered along the bottom edge.
+      `Layouts.app` wraps its inner block in `<div class="mx-auto w-fit max-w-full
+      space-y-4">`, and Tailwind v4 compiles `space-y-4` to
+      `:where(& > :not(:last-child)) { margin-block-end: 1rem }` — a *bottom* margin on
+      every child but the last, inverted from v3's top-margin-on-all-but-first. On a box
+      with both `top: 0` and `bottom: 0`, a bottom margin reduces the computed height.
 
-      A `m-0` utility would also win — Tailwind's `:where()` gives that rule specificity
-      0 — but it would leave the overlay's geometry depending on a layout component's
-      spacing choices. Rendering it as a sibling of the layout removes the dependency
-      instead of countering it. --%>
+      Measured at 1280x720 with the reset dialog open: 704px tall against a 720px
+      viewport, `document.elementFromPoint(20, bottom + 5)` returning `MAIN`, and a live
+      `phx-click="place"` cell sitting in the uncovered strip. A player could place a
+      block through the modal asking whether to discard their city — and unlike pause,
+      nothing refuses that click on the server.
+
+      A `m-0` utility would also fix it today: `:where()` gives the space-y rule
+      specificity 0, so any margin utility outranks it. But that leaves each overlay's
+      geometry depending on a layout component's spacing choices, to be rediscovered the
+      next time someone changes them. Being a sibling removes the dependency instead of
+      countering it.
+
+      `simulator_live_overlay_test.exs` pins this by sweeping for any `fixed inset-0`
+      element under `<main>`, so an overlay added here later cannot quietly go back in. --%>
+    <div
+      :if={@confirming_reset?}
+      id="reset-confirmation"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reset-confirmation-title"
+      class="fixed inset-0 z-50 grid place-items-center bg-base-content/40 p-4 backdrop-blur-sm"
+    >
+      <section class="w-full max-w-md rounded-3xl border border-base-300 bg-base-100 p-6 shadow-2xl sm:p-7">
+        <div class="flex items-start gap-4">
+          <div class="grid size-11 shrink-0 place-items-center rounded-2xl bg-error/10 text-error">
+            <.icon name="hero-arrow-path" class="size-6" />
+          </div>
+          <div>
+            <h2 id="reset-confirmation-title" class="text-xl font-semibold tracking-tight">
+              Reset this city?
+            </h2>
+            <p class="mt-2 text-sm leading-relaxed opacity-70">
+              This permanently discards the city and returns you to municipal bond authorization.
+              It cannot be undone.
+            </p>
+          </div>
+        </div>
+
+        <div class="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <button
+            id="cancel-reset"
+            type="button"
+            class="btn btn-ghost"
+            phx-click="cancel_reset"
+            autofocus
+          >
+            Keep city
+          </button>
+          <button
+            id="confirm-reset"
+            type="button"
+            class="btn btn-error text-white"
+            phx-click="wipe"
+          >
+            Discard and reset
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div
+      :if={@metrics.union_demand && @metrics.union_demand.pending}
+      id="union-demand-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="union-demand-title"
+      class="fixed inset-0 z-40 grid place-items-center bg-base-content/45 p-4 backdrop-blur-sm"
+    >
+      <section class="w-full max-w-xl overflow-hidden rounded-3xl border border-warning/50 bg-base-100 shadow-2xl">
+        <div class="border-b border-base-300 bg-warning/10 px-6 py-5 sm:px-7">
+          <div class="flex items-start gap-4">
+            <div class="grid size-12 shrink-0 place-items-center rounded-2xl bg-warning/20 text-warning-content">
+              <.icon name="hero-megaphone" class="size-6" />
+            </div>
+            <div>
+              <p class="text-xs font-bold uppercase tracking-[0.22em] text-warning-content">
+                Contract ultimatum
+              </p>
+              <h2 id="union-demand-title" class="mt-1 text-2xl font-semibold tracking-tight">
+                Workers demand higher wages
+              </h2>
+            </div>
+          </div>
+        </div>
+
+        <div class="px-6 py-6 sm:px-7">
+          <p class="leading-relaxed opacity-80">
+            The unions want wages to move from {wage_level_label(
+              @metrics.union_demand.current_wage_percent
+            )} to {wage_level_label(@metrics.union_demand.demanded_wage_percent)}.
+            Accepting makes construction, demolition, upkeep, and import prices {@metrics.union_demand.demanded_wage_percent}% above base. Refusing starts a
+            strike and removes {@metrics.union_demand.strike_percent}% of local labour.
+          </p>
+
+          <div class="mt-5 rounded-2xl border border-base-300 bg-base-200/40 p-4 text-sm">
+            <p class="flex items-center gap-2 font-semibold">
+              <.icon name="hero-pause-circle" class="size-5 text-warning" />
+              The simulation clock is paused until you choose.
+            </p>
+            <p class="mt-1 opacity-65">
+              Bond service, upkeep, health changes, and market purchases are paused too.
+            </p>
+          </div>
+
+          <div class="mt-6 grid gap-3 sm:grid-cols-2">
+            <button
+              id="reject-union-demand"
+              type="button"
+              class="btn btn-outline min-h-12 border-error/60 text-error transition hover:-translate-y-0.5"
+              phx-click="reject_union_demand"
+              disabled={not @commands_enabled?}
+            >
+              Refuse · −{@metrics.union_demand.strike_percent}% labour
+            </button>
+            <button
+              id="accept-union-demand"
+              type="button"
+              class="btn btn-warning min-h-12 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
+              phx-click="accept_union_demand"
+              disabled={not @commands_enabled?}
+            >
+              Accept · +{@metrics.union_demand.demanded_wage_percent}% costs
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
     <%!-- `z-[60]` clears every other layer this view raises: the union-demand dialog
           at `z-40`, and the reset confirmation and the volume panel at `z-50`. Pausing
           over an open dialog therefore covers it and unpausing reveals it untouched —
