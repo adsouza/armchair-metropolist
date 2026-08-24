@@ -120,10 +120,29 @@ is updated only by `handle_info({:city_paused, …})`, never optimistically at t
 click — so the acting tab and every other tab travel the same path and cannot
 disagree with the engine.
 
+That carries a measurable cost, accepted: the acting tab's own click produces a diff
+carrying the *pre*-pause markup, and a second diff follows immediately. In a browser this
+is imperceptible, since `set_paused/2` broadcasts before it replies and the message is
+already in the mailbox. In a test it matters — an assertion must read `render/1` after the
+click rather than the value `render_click/1` returned, or it asserts against the frame
+before the one under test.
+
 ## What the player sees
 
 **The overlay** covers the viewport at `z-[60]`, above all three existing layers (the
 union-demand dialog at `z-40`; the reset confirmation and the volume panel at `z-50`).
+
+It is rendered as a **sibling of `Layouts.app`**, not inside its inner block. As built
+first it was a child of that layout's `space-y-4` wrapper, and Tailwind v4 compiles
+`space-y-4` to `:where(& > :not(:last-child)) { margin-block-end: 1rem }` — a *bottom*
+margin on every child but the last, inverted from v3's top-margin-on-all-but-first. A
+bottom margin shrinks a box with both `top: 0` and `bottom: 0`: measured at 1280x720, the
+overlay was 704px tall and `elementFromPoint(20, bottom + 5)` returned `MAIN`, leaving a
+16px strip of live, clickable page along the bottom of a locked screen. A `m-0` utility
+would also have won — `:where()` gives that rule specificity 0 — but being a sibling
+removes the dependency on a layout component's spacing rather than countering it. **The
+two pre-existing dialogs have the identical defect** and are filed separately; this
+design does not fix them.
 Pausing over an open dialog therefore covers it and unpausing reveals it untouched —
 no state is mutated and the player returns exactly where they were.
 
@@ -144,11 +163,22 @@ reusing their measured `min-h-6` 24px-target sizing. It shows `hero-pause` and
 `aria-pressed="true"` while paused, so the changed state is carried by both the glyph
 and the colour rather than colour alone.
 
-It has to stay clickable *through* the overlay, which needs a z-index above it.
-Whether that works depends on whether anything in the app layout's header creates a
-stacking context, so it is to be **verified in a browser, not asserted**. If it does
-fight, the fallback is a resume button inside the overlay card; the spacebar path is
-unaffected either way.
+It has to stay clickable *through* the overlay, which needs a z-index above it. That part
+works: `relative z-[70]` wins, and `elementFromPoint` at the button's centre returns the
+button's own glyph rather than the overlay.
+
+But the measurement that mattered was the one at the *other* scroll position. The header
+is 76px tall against 174px of page scroll, so at the bottom of the page the button sits
+at `top: -150` while the fixed overlay still covers the viewport — the design was telling
+the player to press a control they could not see. (The overlay does not trap the wheel, so
+scrolling up is possible, but "scroll to find the button the overlay is naming" is not an
+affordance.) **The overlay therefore carries its own `#pause-resume` button**, centred in
+the viewport and reachable at any scroll position. The header control stays, and is what
+the design's "same button" language refers to whenever it is on screen.
+
+Worth recording because it nearly passed unnoticed: the first `elementFromPoint` call
+returned `null` rather than the overlay, because the button's centre was at `y: -137`. A
+null there means off-screen, not "nothing above it".
 
 ## Spacebar
 
@@ -176,20 +206,34 @@ Two decisions worth recording because both are easy to get wrong:
 ## Audio
 
 Pausing stops the ambient soundtrack and unpausing restarts it, via a pushed event
-that `GameAudio` handles with its existing `stopMusic()` and `startMusic()` methods.
-`startMusic()` already no-ops unless audio is enabled and the context is running, so
-resuming honours the player's saved on/off and volume settings, and pause never
-touches the persisted preference.
+`GameAudio` handles. Resuming honours the player's saved on/off and volume settings, and
+pause never touches the persisted preference — deliberately not routed through
+`setEnabled`, which would overwrite the very preference pause has to restore.
+
+Calling `stopMusic()` is **not sufficient**, and this design as first written was wrong
+about that. `activate()` restarts the soundtrack, and it is bound to
+`unlockFromInteraction`, which listens on every `pointerdown` *and every `keydown`* on the
+document as a browser-autoplay unlock. The spacebar that pauses the game is one of those
+keydowns and every click on the inert overlay is one of those pointerdowns, so a one-shot
+stop races the player's own input and loses intermittently — "the music sometimes plays
+while paused", which cannot be reproduced on demand. `CityAudio` therefore carries a
+`paused` flag that `startMusic()` checks and returns early on, with `stopMusic()` as the
+immediate effect rather than the mechanism.
 
 ## The guide
 
-`docs/PLAYING.md` needs a manual edit, and it is a **falsification rather than an
-addition**. Its "The controls" section opens "There are four everyday controls, and
-the middle two are the same gesture on the same square" — both the count and "the
-middle two" become wrong once pause joins the list. That section is hand-written
-prose, not one of the generated blocks, so `playing_guide_test.exs` will not fail
-while the sentence quietly lies. The neighbouring sentence must be rewritten, not
-appended to.
+`docs/PLAYING.md` needs a manual edit, and the trap to avoid is a falsification. Its
+"The controls" section opens "There are four everyday controls, and the middle two are
+the same gesture on the same square" — appending pause to that list makes both the count
+and "the middle two" wrong. The section is hand-written prose, not one of the generated
+blocks, so `playing_guide_test.exs` would not fail while the sentence quietly lied.
+
+The falsification turned out to be **avoidable rather than unavoidable**: that list is
+specifically about the four gestures on the grid, while pause is a session control like
+the speaker button, which already has its own paragraph after the list. Pause joins it
+there, the four-control sentence stays true untouched, and no rewrite is needed. The
+lesson is to check whether the new item belongs in the enumeration before assuming the
+enumeration has to change.
 
 ## Testing
 
