@@ -110,6 +110,14 @@ One clock, and one engine per city. The split matters:
   broadcast carries no city id — one shared topic would have delivered every
   visitor's diffs to every other visitor's LiveView.
 * It checkpoints every 50 ticks and again on shutdown.
+* `set_paused/2` **halts this city's clock and no other**, broadcasting
+  `{:city_paused, paused?}`. Pause has to live here rather than in the clock: one
+  `TickServer` serves every city, so pausing it would freeze every player on the server
+  target. It is the fifth reason a pulse can be dropped and the only one held in process
+  state rather than derived from the city — so it does not survive the engine, and a
+  relaunched city comes back running. Stopping the clock is all it does; refusing a paused
+  player's clicks is `SimulatorLive`'s job, since the grid's cells are `<div>`s that no
+  `disabled` attribute can reach.
 
 **`CityRegistry`** names them. A `Registry` maps a `city_id` to its engine via a
 `:via` tuple and a `DynamicSupervisor` starts one on demand, so no engine exists

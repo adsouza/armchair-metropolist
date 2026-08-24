@@ -44,6 +44,7 @@ class CityAudio {
   constructor() {
     this.enabled = readPreference()
     this.volume = readVolume()
+    this.paused = false
     this.context = null
     this.masterGain = null
     this.musicGain = null
@@ -78,6 +79,27 @@ class CityAudio {
     this.masterGain.gain.setValueAtTime(Math.max(this.masterGain.gain.value, 0.0001), now)
     this.masterGain.gain.linearRampToValueAtTime(this.volume, now + 0.18)
     this.startMusic()
+  }
+
+  // Gating `startMusic` rather than just stopping the music, because stopping it once
+  // does not hold. `activate()` restarts the soundtrack, and it is called from
+  // `unlockFromInteraction` — which is bound to every `pointerdown` *and every
+  // `keydown`* on the document. The spacebar that pauses the game is itself one of
+  // those keydowns, and every click on the inert pause overlay is one of those
+  // pointerdowns, so a one-shot `stopMusic()` would be racing the player's own input
+  // and losing intermittently.
+  //
+  // Deliberately not routed through `setEnabled`: that persists the player's choice to
+  // localStorage, and pausing must not overwrite a preference it is going to restore.
+  setPaused(paused) {
+    this.paused = paused
+
+    if (paused) {
+      this.stopMusic()
+      this.fadeMasterOut()
+    } else {
+      this.activate()
+    }
   }
 
   setEnabled(enabled) {
@@ -140,7 +162,8 @@ class CityAudio {
   }
 
   startMusic() {
-    if (this.musicTimer || !this.enabled || this.context.state !== "running") return
+    if (this.musicTimer || !this.enabled || this.paused) return
+    if (this.context.state !== "running") return
 
     this.nextMeasureAt = this.context.currentTime + 0.08
     this.scheduleMusic()
@@ -358,6 +381,7 @@ export const GameAudio = {
     document.addEventListener("keydown", this.handleKeydown, true)
     document.addEventListener("visibilitychange", this.handleVisibility)
     this.handleEvent("game-sound", ({cue}) => this.audio.playCue(cue))
+    this.handleEvent("game-paused", ({paused}) => this.audio.setPaused(paused))
     this.updateControl()
   },
 

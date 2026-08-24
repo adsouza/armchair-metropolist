@@ -27,13 +27,14 @@ import topbar from "../vendor/topbar"
 import { TauriHook } from "../vendor/ex_tauri"
 import { DesktopZoom } from "./desktop_zoom"
 import { GameAudio } from "./game_audio"
+import { PauseControl } from "./pause_control"
 
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {DesktopZoom, GameAudio, TauriHook, ...colocatedHooks},
+  hooks: {DesktopZoom, GameAudio, PauseControl, TauriHook, ...colocatedHooks},
 })
 
 // Show progress bar on live navigation and form submits

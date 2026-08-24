@@ -22,6 +22,14 @@ this browser. Sound is on by default at 65% but begins only after the first clic
 as required by browser autoplay rules. The music and cues are generated locally in the app,
 so they do not download or stream audio.
 
+The pause button beside it stops the clock and locks the rest of the interface until you
+press it again, and the spacebar does the same from anywhere on the page. Nothing advances
+while paused — no ticks, upkeep, health changes or debt service — and clicks on the city are
+ignored, so the game is safe to leave on screen. The soundtrack stops too and comes back at
+the volume you had. The spacebar is taken over completely while the game is open, so it will
+not press whichever button you last clicked; Enter still does that. Pausing is not saved:
+a city you quit while paused comes back running.
+
 Later, a prosperous city's labour unions can pause the clock with a contract ultimatum.
 That prompt is a real choice: accept permanently higher variable costs, or refuse and lose
 part of the local workforce to a strike. An active strike can be settled later from its banner.
