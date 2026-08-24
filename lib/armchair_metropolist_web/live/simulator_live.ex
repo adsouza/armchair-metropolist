@@ -136,7 +136,8 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
       :ok = CityEngine.attach(city_id, self())
     end
 
-    {:ok, %{city_map: city_map, metrics: metrics}} = CityEngine.snapshot(city_id)
+    {:ok, %{city_map: city_map, metrics: metrics, paused?: paused?}} =
+      CityEngine.snapshot(city_id)
 
     socket = assign(socket, city_id: city_id)
 
@@ -148,6 +149,10 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
       |> assign(:selected_type, List.first(Node.types()))
       |> assign(:bond_issues, [400.0, 250.0, 550.0])
       |> assign(:commands_enabled?, connected?(socket))
+      # Read from the engine rather than assumed false. A reload inside the engine's
+      # linger, and any second tab on the same city, both mount against a process that
+      # may already be paused.
+      |> assign(:paused?, paused?)
       |> assign(:legend_detail, true)
       |> assign(:confirming_reset?, false)
       |> assign(:health_tutorial, nil)
@@ -186,6 +191,34 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
   end
 
   @impl true
+  def handle_event("toggle_pause", _params, socket) do
+    # Assigns nothing. `set_paused/2` is a synchronous call that broadcasts before it
+    # replies, so `{:city_paused, _}` is already in this process's mailbox when this
+    # returns and `handle_info/2` below is the single path every viewer travels —
+    # including this one. Assigning here as well would give the acting tab a second,
+    # separate route to a value the broadcast is about to set anyway.
+    :ok = CityEngine.set_paused(socket.assigns.city_id, not socket.assigns.paused?)
+
+    {:noreply, socket}
+  end
+
+  # Every other event is refused while paused, and this is the whole lockout. It cannot
+  # be done in markup: the grid's background cells and its placed blocks are plain
+  # `<div phx-click=…>` elements, a `div` has no `disabled` attribute, and those two are
+  # the game's primary gesture. Gating the eleven `disabled={not @commands_enabled?}`
+  # buttons would leave clicking the city itself working while the interface looked
+  # locked.
+  #
+  # A catch-all rather than a clause per handler, so that an event added later is
+  # refused while paused without anyone remembering to come back here. The failure
+  # direction matters: forgetting to *allow* something new is a visible annoyance,
+  # forgetting to *refuse* it is a silent hole in the lock.
+  #
+  # "toggle_pause" is matched above, so this cannot trap the player.
+  def handle_event(_event, _params, %{assigns: %{paused?: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("select_type", %{"type" => type}, socket) do
     type = String.to_existing_atom(type)
 
@@ -361,6 +394,20 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
     {:noreply, assign_metrics(socket, metrics)}
   end
 
+  # Reached by the tab that clicked and by every other tab on this city alike, which is
+  # why the click handler assigns nothing itself.
+  #
+  # Silencing the soundtrack is part of pausing, not a separate preference: someone who
+  # paused to take a call does not want the music continuing. `startMusic()` on the
+  # client already no-ops unless audio is enabled and its context is running, so
+  # resuming restores whatever the player had rather than switching audio on.
+  def handle_info({:city_paused, paused?}, socket) do
+    {:noreply,
+     socket
+     |> assign(:paused?, paused?)
+     |> push_event("game-paused", %{paused: paused?})}
+  end
+
   def handle_info({:city_node_placed, node}, socket) do
     {:noreply, socket |> stream_insert(:nodes, node) |> push_sound("build")}
   end
@@ -505,6 +552,36 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
             </p>
           </div>
         </div>
+        <%!-- `relative z-[70]` puts this above the pause overlay's own `z-[60]`, which
+              is what keeps "the same button unpauses" true rather than aspirational:
+              the overlay is `fixed inset-0` and captures pointer events, so without a
+              higher layer here it would swallow the click meant for this button.
+
+              No `phx-update="ignore"` despite the hook. That attribute is for hooks
+              which own their subtree, and PauseControl owns none — it only listens on
+              `window`. Adding it would freeze this button's glyph and colour at their
+              mounted values, so the control would stop reflecting the state it
+              toggles. --%>
+        <button
+          id="pause-toggle"
+          type="button"
+          phx-hook="PauseControl"
+          class={[
+            "relative z-[70] grid min-h-6 min-w-7 cursor-pointer place-items-center",
+            "rounded-full border p-1 shadow-sm transition",
+            if(@paused?,
+              do: "border-warning bg-warning/15 hover:bg-warning/25",
+              else: "border-base-300 bg-base-100 hover:bg-base-200"
+            ),
+            "text-base-content"
+          ]}
+          phx-click="toggle_pause"
+          aria-pressed={to_string(@paused?)}
+          aria-label={if @paused?, do: "Resume the simulation", else: "Pause the simulation"}
+          title={if @paused?, do: "Resume (space)", else: "Pause (space)"}
+        >
+          <.icon name={if @paused?, do: "hero-play", else: "hero-pause"} class="size-4" />
+        </button>
         <button
           :if={show_reset?(@metrics)}
           id="reset-city"
@@ -516,120 +593,6 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
           Reset
         </button>
       </:actions>
-
-      <div
-        :if={@confirming_reset?}
-        id="reset-confirmation"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reset-confirmation-title"
-        class="fixed inset-0 z-50 grid place-items-center bg-base-content/40 p-4 backdrop-blur-sm"
-      >
-        <section class="w-full max-w-md rounded-3xl border border-base-300 bg-base-100 p-6 shadow-2xl sm:p-7">
-          <div class="flex items-start gap-4">
-            <div class="grid size-11 shrink-0 place-items-center rounded-2xl bg-error/10 text-error">
-              <.icon name="hero-arrow-path" class="size-6" />
-            </div>
-            <div>
-              <h2 id="reset-confirmation-title" class="text-xl font-semibold tracking-tight">
-                Reset this city?
-              </h2>
-              <p class="mt-2 text-sm leading-relaxed opacity-70">
-                This permanently discards the city and returns you to municipal bond authorization.
-                It cannot be undone.
-              </p>
-            </div>
-          </div>
-
-          <div class="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-            <button
-              id="cancel-reset"
-              type="button"
-              class="btn btn-ghost"
-              phx-click="cancel_reset"
-              autofocus
-            >
-              Keep city
-            </button>
-            <button
-              id="confirm-reset"
-              type="button"
-              class="btn btn-error text-white"
-              phx-click="wipe"
-            >
-              Discard and reset
-            </button>
-          </div>
-        </section>
-      </div>
-
-      <div
-        :if={@metrics.union_demand && @metrics.union_demand.pending}
-        id="union-demand-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="union-demand-title"
-        class="fixed inset-0 z-40 grid place-items-center bg-base-content/45 p-4 backdrop-blur-sm"
-      >
-        <section class="w-full max-w-xl overflow-hidden rounded-3xl border border-warning/50 bg-base-100 shadow-2xl">
-          <div class="border-b border-base-300 bg-warning/10 px-6 py-5 sm:px-7">
-            <div class="flex items-start gap-4">
-              <div class="grid size-12 shrink-0 place-items-center rounded-2xl bg-warning/20 text-warning-content">
-                <.icon name="hero-megaphone" class="size-6" />
-              </div>
-              <div>
-                <p class="text-xs font-bold uppercase tracking-[0.22em] text-warning-content">
-                  Contract ultimatum
-                </p>
-                <h2 id="union-demand-title" class="mt-1 text-2xl font-semibold tracking-tight">
-                  Workers demand higher wages
-                </h2>
-              </div>
-            </div>
-          </div>
-
-          <div class="px-6 py-6 sm:px-7">
-            <p class="leading-relaxed opacity-80">
-              The unions want wages to move from {wage_level_label(
-                @metrics.union_demand.current_wage_percent
-              )} to {wage_level_label(@metrics.union_demand.demanded_wage_percent)}.
-              Accepting makes construction, demolition, upkeep, and import prices {@metrics.union_demand.demanded_wage_percent}% above base. Refusing starts a
-              strike and removes {@metrics.union_demand.strike_percent}% of local labour.
-            </p>
-
-            <div class="mt-5 rounded-2xl border border-base-300 bg-base-200/40 p-4 text-sm">
-              <p class="flex items-center gap-2 font-semibold">
-                <.icon name="hero-pause-circle" class="size-5 text-warning" />
-                The simulation clock is paused until you choose.
-              </p>
-              <p class="mt-1 opacity-65">
-                Bond service, upkeep, health changes, and market purchases are paused too.
-              </p>
-            </div>
-
-            <div class="mt-6 grid gap-3 sm:grid-cols-2">
-              <button
-                id="reject-union-demand"
-                type="button"
-                class="btn btn-outline min-h-12 border-error/60 text-error transition hover:-translate-y-0.5"
-                phx-click="reject_union_demand"
-                disabled={not @commands_enabled?}
-              >
-                Refuse · −{@metrics.union_demand.strike_percent}% labour
-              </button>
-              <button
-                id="accept-union-demand"
-                type="button"
-                class="btn btn-warning min-h-12 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-                phx-click="accept_union_demand"
-                disabled={not @commands_enabled?}
-              >
-                Accept · +{@metrics.union_demand.demanded_wage_percent}% costs
-              </button>
-            </div>
-          </div>
-        </section>
-      </div>
 
       <%!-- The chrome in Layouts.app already shows the wordmark, so rendering it
             again here just duplicated it. Kept as sr-only rather than deleted:
@@ -872,6 +835,194 @@ defmodule ArmchairMetropolistWeb.SimulatorLive do
         </section>
       </div>
     </Layouts.app>
+
+    <%!-- Every full-screen overlay this view raises lives out here, as a sibling of
+      `<Layouts.app>` rather than a child of it. That is load-bearing, not tidiness.
+
+      `Layouts.app` wraps its inner block in `<div class="mx-auto w-fit max-w-full
+      space-y-4">`, and Tailwind v4 compiles `space-y-4` to
+      `:where(& > :not(:last-child)) { margin-block-end: 1rem }` — a *bottom* margin on
+      every child but the last, inverted from v3's top-margin-on-all-but-first. On a box
+      with both `top: 0` and `bottom: 0`, a bottom margin reduces the computed height.
+
+      Measured at 1280x720 with the reset dialog open: 704px tall against a 720px
+      viewport, `document.elementFromPoint(20, bottom + 5)` returning `MAIN`, and a live
+      `phx-click="place"` cell sitting in the uncovered strip. A player could place a
+      block through the modal asking whether to discard their city — and unlike pause,
+      nothing refuses that click on the server.
+
+      A `m-0` utility would also fix it today: `:where()` gives the space-y rule
+      specificity 0, so any margin utility outranks it. But that leaves each overlay's
+      geometry depending on a layout component's spacing choices, to be rediscovered the
+      next time someone changes them. Being a sibling removes the dependency instead of
+      countering it.
+
+      `simulator_live_overlay_test.exs` pins this by sweeping for any `fixed inset-0`
+      element under `<main>`, so an overlay added here later cannot quietly go back in. --%>
+    <div
+      :if={@confirming_reset?}
+      id="reset-confirmation"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reset-confirmation-title"
+      class="fixed inset-0 z-50 grid place-items-center bg-base-content/40 p-4 backdrop-blur-sm"
+    >
+      <section class="w-full max-w-md rounded-3xl border border-base-300 bg-base-100 p-6 shadow-2xl sm:p-7">
+        <div class="flex items-start gap-4">
+          <div class="grid size-11 shrink-0 place-items-center rounded-2xl bg-error/10 text-error">
+            <.icon name="hero-arrow-path" class="size-6" />
+          </div>
+          <div>
+            <h2 id="reset-confirmation-title" class="text-xl font-semibold tracking-tight">
+              Reset this city?
+            </h2>
+            <p class="mt-2 text-sm leading-relaxed opacity-70">
+              This permanently discards the city and returns you to municipal bond authorization.
+              It cannot be undone.
+            </p>
+          </div>
+        </div>
+
+        <div class="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <button
+            id="cancel-reset"
+            type="button"
+            class="btn btn-ghost"
+            phx-click="cancel_reset"
+            autofocus
+          >
+            Keep city
+          </button>
+          <button
+            id="confirm-reset"
+            type="button"
+            class="btn btn-error text-white"
+            phx-click="wipe"
+          >
+            Discard and reset
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div
+      :if={@metrics.union_demand && @metrics.union_demand.pending}
+      id="union-demand-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="union-demand-title"
+      class="fixed inset-0 z-40 grid place-items-center bg-base-content/45 p-4 backdrop-blur-sm"
+    >
+      <section class="w-full max-w-xl overflow-hidden rounded-3xl border border-warning/50 bg-base-100 shadow-2xl">
+        <div class="border-b border-base-300 bg-warning/10 px-6 py-5 sm:px-7">
+          <div class="flex items-start gap-4">
+            <div class="grid size-12 shrink-0 place-items-center rounded-2xl bg-warning/20 text-warning-content">
+              <.icon name="hero-megaphone" class="size-6" />
+            </div>
+            <div>
+              <p class="text-xs font-bold uppercase tracking-[0.22em] text-warning-content">
+                Contract ultimatum
+              </p>
+              <h2 id="union-demand-title" class="mt-1 text-2xl font-semibold tracking-tight">
+                Workers demand higher wages
+              </h2>
+            </div>
+          </div>
+        </div>
+
+        <div class="px-6 py-6 sm:px-7">
+          <p class="leading-relaxed opacity-80">
+            The unions want wages to move from {wage_level_label(
+              @metrics.union_demand.current_wage_percent
+            )} to {wage_level_label(@metrics.union_demand.demanded_wage_percent)}.
+            Accepting makes construction, demolition, upkeep, and import prices {@metrics.union_demand.demanded_wage_percent}% above base. Refusing starts a
+            strike and removes {@metrics.union_demand.strike_percent}% of local labour.
+          </p>
+
+          <div class="mt-5 rounded-2xl border border-base-300 bg-base-200/40 p-4 text-sm">
+            <p class="flex items-center gap-2 font-semibold">
+              <.icon name="hero-pause-circle" class="size-5 text-warning" />
+              The simulation clock is paused until you choose.
+            </p>
+            <p class="mt-1 opacity-65">
+              Bond service, upkeep, health changes, and market purchases are paused too.
+            </p>
+          </div>
+
+          <div class="mt-6 grid gap-3 sm:grid-cols-2">
+            <button
+              id="reject-union-demand"
+              type="button"
+              class="btn btn-outline min-h-12 border-error/60 text-error transition hover:-translate-y-0.5"
+              phx-click="reject_union_demand"
+              disabled={not @commands_enabled?}
+            >
+              Refuse · −{@metrics.union_demand.strike_percent}% labour
+            </button>
+            <button
+              id="accept-union-demand"
+              type="button"
+              class="btn btn-warning min-h-12 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
+              phx-click="accept_union_demand"
+              disabled={not @commands_enabled?}
+            >
+              Accept · +{@metrics.union_demand.demanded_wage_percent}% costs
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <%!-- `z-[60]` clears every other layer this view raises: the union-demand dialog
+          at `z-40`, and the reset confirmation and the volume panel at `z-50`. Pausing
+          over an open dialog therefore covers it and unpausing reveals it untouched —
+          no state is discarded, so the player comes back to the decision they left.
+
+          Lighter than those dialogs' own `/40` and `/45`, and with no
+          `backdrop-blur`, because the city is supposed to stay readable through it.
+          It does still take pointer events, which is what kills the hover states and
+          tooltips underneath: dimming alone reads as a rendering glitch, while an
+          inert surface reads as paused.
+
+          `role="status"` and not `role="dialog" aria-modal="true"`. Pause is available
+          during a pending union demand, so a modal here would put two `aria-modal`
+          elements on screen at once and leave assistive tech to guess which owns the
+          user. A status region announces the change and leaves the header button as
+          the one real control. --%>
+    <div
+      :if={@paused?}
+      id="pause-overlay"
+      role="status"
+      aria-live="polite"
+      class="fixed inset-0 z-[60] grid place-items-center bg-base-content/25 p-4"
+    >
+      <section class="rounded-3xl border border-base-300 bg-base-100 px-7 py-6 text-center shadow-2xl">
+        <div class="mx-auto grid size-12 place-items-center rounded-2xl bg-warning/20 text-base-content">
+          <.icon name="hero-pause" class="size-6" />
+        </div>
+        <h2 class="mt-3 text-2xl font-semibold tracking-tight">Paused</h2>
+        <p class="mt-1 text-sm opacity-70">
+          The clock is stopped and the city is not accepting changes.
+        </p>
+        <%!-- Measured, not decorative. The header this button duplicates is 76px tall
+              against 174px of page scroll at a 1280x720 viewport, so a player who had
+              scrolled down before pausing cannot see the header control at all — and
+              while the overlay does not trap the wheel, "scroll up to find the button
+              the overlay is telling you about" is not a resume affordance. This one is
+              centred in the viewport, so it is reachable at any scroll position. --%>
+        <button
+          id="pause-resume"
+          type="button"
+          class="btn btn-warning btn-sm mt-4"
+          phx-click="toggle_pause"
+        >
+          <.icon name="hero-play" class="size-4" /> Resume
+        </button>
+        <p class="mt-3 text-xs opacity-60">
+          or press <kbd class="kbd kbd-xs">space</kbd>
+        </p>
+      </section>
+    </div>
     """
   end
 
